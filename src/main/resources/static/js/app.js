@@ -931,9 +931,14 @@ const mobileInputs = {
 
 // Store the robot position separately from the centre and scale of the view.
 let mobilePosition = { x: 0, y: 0 };
+// The heading is the direction of the car body. Zero points along positive X.
 let mobileHeading = 0;
+
+// The steering angle controls how far the front wheels turn.
 let mobileSteering = 0;
-let mobileHasDriven = false;
+
+// Follow the car until the user moves or zooms the grid.
+let mobileAutoTrack = true;
 let mobileView = { x: 0, y: 0, scale: 24 };
 let mobileDrag = null;
 let mobileFrameId = null;
@@ -1019,13 +1024,20 @@ function drawMobileGrid() {
     const carX = width / 2 + (mobilePosition.x - mobileView.x) * scale;
     const carY = height / 2 - (mobilePosition.y - mobileView.y) * scale;
 
-    if (carX >= -32 && carX <= width + 32 &&
-        carY >= -32 && carY <= height + 32) {
+    // Keep drawing the car while any part of it can still be seen.
+    const carScale = scale / 24;
+    const carMargin = 36 * carScale;
+
+    if (carX >= -carMargin && carX <= width + carMargin &&
+        carY >= -carMargin && carY <= height + carMargin) {
         ctx.save();
         ctx.translate(carX, carY);
 
         // Canvas Y points down, so reverse the grid angle when drawing.
         ctx.rotate(-mobileHeading);
+
+        // The drawing has 24 pixels between its axles at the original size.
+        ctx.scale(carScale, carScale);
 
         // Draw four tyres. The two at the front turn with the steering.
         for (const axle of [-12, 12]) {
@@ -1071,8 +1083,15 @@ function drawMobileGrid() {
 }
 
 // Use the same position for the drawing and the text below it.
+// Update the car, its displayed coordinates and the camera that follows it.
 function displayMobilePosition(x, y) {
     mobilePosition = { x, y };
+
+    if (mobileAutoTrack) {
+        mobileView.x = x;
+        mobileView.y = y;
+    }
+
     mobileCurrentX.textContent = String(Number(x.toFixed(2)));
     mobileCurrentY.textContent = String(Number(y.toFixed(2)));
     drawMobileGrid();
@@ -1088,7 +1107,6 @@ function resetMobile() {
     mobileDrag = null;
     mobileHeading = 0;
     mobileSteering = 0;
-    mobileHasDriven = false;
     mobileView = { x: 0, y: 0, scale: 24 };
     mobileForm.reset();
     mobileMessage.hidden = true;
@@ -1122,118 +1140,65 @@ function readMobileCommand() {
     return command;
 }
 
-// Drive to the accepted target. Keep the current heading when starting a new turn.
+/// Turn towards the target and move forward as the car lines up with it.
 function animateMobileMovement(target) {
-    const start = { ...mobilePosition };
-    const dx = target.x - start.x;
-    const dy = target.y - start.y;
-    const distance = Math.hypot(dx, dy);
+    let lastTime = performance.now();
 
-    // A command to the current position needs no movement.
-    if (distance === 0) {
+    // Finish at the exact coordinates and allow the next command.
+    function arrive() {
+        mobileFrameId = null;
+        mobileSteering = 0;
+        displayMobilePosition(target.x, target.y);
         setMobileBusy(false);
-        return;
     }
 
-    if (!Number.isFinite(distance)) {
-        showMobileMessage("Command saved, but the distance is too large to display.");
-        setMobileBusy(false);
-        return;
-    }
+    function driveFrame(now) {
+        // Limit one frame to 100 ms so returning to the tab cannot cause a jump.
+        const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
+        lastTime = now;
 
-    // On the first command, face the target. Later commands start from
-    // the direction in which the car finished its previous movement.
-    const targetAngle = Math.atan2(dy, dx);
-    const initialHeading = mobileHasDriven ? mobileHeading : targetAngle;
+        const dx = target.x - mobilePosition.x;
+        const dy = target.y - mobilePosition.y;
+        const distance = Math.hypot(dx, dy);
 
-    // Reverse towards a target behind the car instead of turning on the spot.
-    const reversing = Math.cos(targetAngle - initialHeading) < -0.000001;
-    const travelAngle = initialHeading + (reversing ? Math.PI : 0);
-
-    // The middle point sets the starting direction of a gentle curved path.
-    const guide = {
-        x: start.x + Math.cos(travelAngle) * distance * 0.4,
-        y: start.y + Math.sin(travelAngle) * distance * 0.4
-    };
-
-    // Find a position on the curve between the start and the destination.
-    function pointAt(t) {
-        const u = 1 - t;
-        return {
-            x: u * u * start.x + 2 * u * t * guide.x + t * t * target.x,
-            y: u * u * start.y + 2 * u * t * guide.y + t * t * target.y
-        };
-    }
-
-    // Measure the curve in short sections so speed follows distance travelled.
-    const sections = 80;
-    const lengths = [0];
-    let previous = start;
-
-    for (let i = 1; i <= sections; i++) {
-        const point = pointAt(i / sections);
-        const step = Math.hypot(point.x - previous.x, point.y - previous.y);
-        lengths.push(lengths[i - 1] + step);
-        previous = point;
-    }
-
-    const pathLength = lengths[sections];
-    const duration = pathLength / target.speed;
-
-    if (!Number.isFinite(duration)) {
-        showMobileMessage("Command saved, but its duration is too large to display.");
-        setMobileBusy(false);
-        return;
-    }
-
-    mobileHasDriven = true;
-    mobileHeading = initialHeading;
-    const startedAt = performance.now();
-    let section = 1;
-
-    // Move along the path and turn the car to match the local direction.
-    function drawFrame(now) {
-        const elapsed = Math.max(0, now - startedAt) / 1000;
-        const finished = elapsed >= duration;
-        const travelled = finished ? pathLength : elapsed * target.speed;
-
-        while (section < sections && lengths[section] < travelled) {
-            section++;
+        // The original car settles on the target within 0.15 grid units.
+        if (distance <= 0.15) {
+            arrive();
+            return;
         }
 
-        const sectionStart = lengths[section - 1];
-        const sectionLength = lengths[section] - sectionStart;
-        const fraction = sectionLength > 0
-            ? (travelled - sectionStart) / sectionLength
-            : 0;
-        const t = finished ? 1 : (section - 1 + fraction) / sections;
+        // Find the shortest turn towards the target. Positive Y points upwards.
+        const targetHeading = Math.atan2(dy, dx);
+        const difference = targetHeading - mobileHeading;
+        const error = Math.atan2(Math.sin(difference), Math.cos(difference));
 
-        // The tangent gives the direction of travel at the current position.
-        const tangentX = (1 - t) * (guide.x - start.x) + t * (target.x - guide.x);
-        const tangentY = (1 - t) * (guide.y - start.y) + t * (target.y - guide.y);
-        const direction = Math.atan2(tangentY, tangentX);
-        mobileHeading = direction + (reversing ? Math.PI : 0);
-
-        // Point the front tyres into the bend, then straighten them on arrival.
-        const bend = tangentX * (target.y - guide.y) -
-            tangentY * (target.x - guide.x);
-        const bendStrength = Math.atan2(bend, tangentX ** 2 + tangentY ** 2);
-        mobileSteering = finished ? 0 : Math.max(-0.5, Math.min(0.5,
-            reversing ? -bendStrength : bendStrength
-        ));
-
-        const point = finished ? target : pointAt(t);
-        displayMobilePosition(point.x, point.y);
-
-        if (finished) {
-            mobileFrameId = null;
-            setMobileBusy(false);
-        } else {
-            mobileFrameId = requestAnimationFrame(drawFrame);
+        // Turn the body by up to six radians per second.
+        if (Math.abs(error) > 0.01) {
+            mobileHeading += Math.sign(error) * Math.min(Math.abs(error), 6 * dt);
         }
+
+        // Point the front tyres into the turn, up to 0.6 radians on either side.
+        mobileSteering = Math.max(-0.6, Math.min(0.6, error));
+
+        // Slow down in a sharp turn. When facing away, turn before driving.
+        const alignment = Math.max(0, Math.cos(error));
+        const step = target.speed * alignment * dt;
+
+        if (step >= distance) {
+            arrive();
+            return;
+        }
+
+        // Drive in the direction the car now faces and update the coordinates.
+        displayMobilePosition(
+            mobilePosition.x + Math.cos(mobileHeading) * step,
+            mobilePosition.y + Math.sin(mobileHeading) * step
+        );
+
+        mobileFrameId = requestAnimationFrame(driveFrame);
     }
 
-    mobileFrameId = requestAnimationFrame(drawFrame);
+    mobileFrameId = requestAnimationFrame(driveFrame);
 }
 
 // Save the command through the backend before starting the animation.
