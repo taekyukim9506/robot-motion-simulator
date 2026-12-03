@@ -928,31 +928,57 @@ const mobileInputs = {
     y: document.getElementById("mobile-y"),
     speed: document.getElementById("mobile-speed")
 };
+// Store the car's position, body angle and front wheel angle.
+const car = { x: 0, y: 0, angle: 0, steering: 0 };
+const view = { x: 0, y: 0, scale: 20, follow: true };
 
-// Store the robot position separately from the centre and scale of the view.
-let mobilePosition = { x: 0, y: 0 };
-// The heading is the direction of the car body. Zero points along positive X.
-let mobileHeading = 0;
-
-// The steering angle controls how far the front wheels turn.
-let mobileSteering = 0;
-
-// Follow the car until the user moves or zooms the grid.
-let mobileAutoTrack = true;
-let mobileView = { x: 0, y: 0, scale: 24 };
-let mobileDrag = null;
-let mobileFrameId = null;
+let drive = null;
+let frame = null;
+let lastFrame = 0;
+let elapsed = 0;
+let actualSpeed = 0;
+let paused = false;
 let mobileBusy = false;
+let drag = null;
 
-// Show command feedback below the movement button.
-function showMobileMessage(message, success = false) {
-    mobileMessage.textContent = message;
+// Place Pause and Reset beside the camera's Recenter button.
+const recenter = document.getElementById("mobile-recenter");
+
+const pause = document.createElement("button");
+pause.type = "button";
+pause.className = recenter.className;
+recenter.after(pause);
+
+// Return the car immediately to its starting position.
+const mobileResetButton = document.createElement("button");
+mobileResetButton.id = "mobile-reset";
+mobileResetButton.type = "button";
+mobileResetButton.className = recenter.className;
+mobileResetButton.textContent = "Reset";
+pause.after(mobileResetButton);
+
+mobileResetButton.addEventListener("click", () => {
+    // Wait for a pending server response before allowing a reset.
+    if (mobileBusy && !drive) {
+        return;
+    }
+
+    resetMobile();
+});
+
+const motionStatus = document.createElement("p");
+motionStatus.className = "mobile-position";
+document.getElementById("mobile-position").after(motionStatus);
+
+// Show the result of the movement request below the form.
+function showMobileMessage(text, success = false) {
+    mobileMessage.textContent = text;
     mobileMessage.classList.toggle("form-message--success", success);
     mobileMessage.classList.toggle("form-message--error", !success);
     mobileMessage.hidden = false;
 }
 
-// Allow one command at a time while saving or moving.
+// Allow one movement request at a time.
 function setMobileBusy(busy) {
     mobileBusy = busy;
     mobileMoveButton.disabled = busy;
@@ -962,160 +988,7 @@ function setMobileBusy(busy) {
     }
 }
 
-// Draw the visible grid, coordinate axes and current robot position.
-function drawMobileGrid() {
-    if (!mobileContext) {
-        return;
-    }
-
-    const ctx = mobileContext;
-    const width = mobileCanvas.width;
-    const height = mobileCanvas.height;
-    const scale = mobileView.scale;
-
-    ctx.fillStyle = "#f5f8fc";
-    ctx.fillRect(0, 0, width, height);
-
-    // Find the first visible grid line. Work in pixels to keep the loop short.
-    const offsetX = (width / 2 - (mobileView.x % 1) * scale) % scale;
-    const offsetY = (height / 2 + (mobileView.y % 1) * scale) % scale;
-
-    ctx.beginPath();
-    ctx.lineWidth = 1;
-    ctx.strokeStyle = "#d5dfe9";
-
-    for (let x = offsetX; x < width; x += scale) {
-        ctx.moveTo(x, 0);
-        ctx.lineTo(x, height);
-    }
-
-    for (let y = offsetY; y < height; y += scale) {
-        ctx.moveTo(0, y);
-        ctx.lineTo(width, y);
-    }
-
-    ctx.stroke();
-
-    // Positive X points right. Positive Y points up on the screen.
-    const originX = width / 2 - mobileView.x * scale;
-    const originY = height / 2 + mobileView.y * scale;
-
-    ctx.beginPath();
-    ctx.lineWidth = 2;
-    ctx.strokeStyle = "#74869a";
-    ctx.fillStyle = "#394b60";
-    ctx.font = "14px sans-serif";
-
-    if (originY >= 0 && originY < height) {
-        ctx.moveTo(0, originY);
-        ctx.lineTo(width, originY);
-        ctx.fillText("X", width - 18, Math.max(16, originY - 6));
-    }
-
-    if (originX >= 0 && originX < width) {
-        ctx.moveTo(originX, 0);
-        ctx.lineTo(originX, height);
-        ctx.fillText("Y", Math.min(width - 16, originX + 6), 18);
-    }
-
-    ctx.stroke();
-
-        // Place the car at its grid position and turn its nose towards its heading.
-    const carX = width / 2 + (mobilePosition.x - mobileView.x) * scale;
-    const carY = height / 2 - (mobilePosition.y - mobileView.y) * scale;
-
-    // Keep drawing the car while any part of it can still be seen.
-    const carScale = scale / 24;
-    const carMargin = 36 * carScale;
-
-    if (carX >= -carMargin && carX <= width + carMargin &&
-        carY >= -carMargin && carY <= height + carMargin) {
-        ctx.save();
-        ctx.translate(carX, carY);
-
-        // Canvas Y points down, so reverse the grid angle when drawing.
-        ctx.rotate(-mobileHeading);
-
-        // The drawing has 24 pixels between its axles at the original size.
-        ctx.scale(carScale, carScale);
-
-        // Draw four tyres. The two at the front turn with the steering.
-        for (const axle of [-12, 12]) {
-            for (const side of [-1, 1]) {
-                ctx.save();
-                ctx.translate(axle, side * 10);
-
-                if (axle > 0) {
-                    ctx.rotate(-mobileSteering);
-                }
-
-                ctx.fillStyle = "#202936";
-                ctx.fillRect(-5, -2.5, 10, 5);
-                ctx.restore();
-            }
-        }
-
-        // Draw the body between the wheels. Its front is on the right.
-        ctx.fillStyle = "#e98b26";
-        ctx.strokeStyle = "#55351e";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.roundRect(-20, -8.5, 40, 17, 5);
-        ctx.fill();
-        ctx.stroke();
-
-        // Draw a dark cabin and a light windscreen near the bonnet.
-        ctx.fillStyle = "#31465a";
-        ctx.fillRect(-8, -6.5, 15, 13);
-        ctx.fillStyle = "#a9d9ef";
-        ctx.fillRect(4, -6, 4, 12);
-
-        // Headlights and rear lights make the driving direction visible.
-        ctx.fillStyle = "#fff3bf";
-        ctx.fillRect(17, -6, 3, 3);
-        ctx.fillRect(17, 3, 3, 3);
-        ctx.fillStyle = "#a72828";
-        ctx.fillRect(-20, -6, 2, 3);
-        ctx.fillRect(-20, 3, 2, 3);
-
-        ctx.restore();
-    }
-}
-
-// Use the same position for the drawing and the text below it.
-// Update the car, its displayed coordinates and the camera that follows it.
-function displayMobilePosition(x, y) {
-    mobilePosition = { x, y };
-
-    if (mobileAutoTrack) {
-        mobileView.x = x;
-        mobileView.y = y;
-    }
-
-    mobileCurrentX.textContent = String(Number(x.toFixed(2)));
-    mobileCurrentY.textContent = String(Number(y.toFixed(2)));
-    drawMobileGrid();
-}
-
-// Return the robot and view to the origin when the account changes.
-function resetMobile() {
-    if (mobileFrameId !== null) {
-        cancelAnimationFrame(mobileFrameId);
-        mobileFrameId = null;
-    }
-
-    mobileDrag = null;
-    mobileHeading = 0;
-    mobileSteering = 0;
-    mobileView = { x: 0, y: 0, scale: 24 };
-    mobileForm.reset();
-    mobileMessage.hidden = true;
-    mobileMessage.textContent = "";
-    setMobileBusy(false);
-    displayMobilePosition(0, 0);
-}
-
-// Read the fields as numbers and explain which value needs attention.
+// Read the target coordinates and check that the speed is positive.
 function readMobileCommand() {
     const command = {};
 
@@ -1140,66 +1013,302 @@ function readMobileCommand() {
     return command;
 }
 
-/// Turn towards the target and move forward as the car lines up with it.
-function animateMobileMovement(target) {
-    let lastTime = performance.now();
+// Draw the original 32 by 18 pixel car around its centre.
+function drawCar(ctx, x, y) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(car.angle);
 
-    // Finish at the exact coordinates and allow the next command.
-    function arrive() {
-        mobileFrameId = null;
-        mobileSteering = 0;
-        displayMobilePosition(target.x, target.y);
-        setMobileBusy(false);
+    // The rear tyres stay straight. The front pair turns towards the target.
+    ctx.fillStyle = "#1e293b";
+    ctx.fillRect(-14, -12, 10, 4);
+    ctx.fillRect(-14, 8, 10, 4);
+
+    for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.translate(8, side * 10);
+        ctx.rotate(car.steering);
+        ctx.fillRect(-5, side < 0 ? -4 : 0, 10, 4);
+        ctx.restore();
     }
 
-    function driveFrame(now) {
-        // Limit one frame to 100 ms so returning to the tab cannot cause a jump.
-        const dt = Math.min(0.1, Math.max(0, (now - lastTime) / 1000));
-        lastTime = now;
+    // Draw the two axles underneath the body.
+    ctx.strokeStyle = "#64748b";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
 
-        const dx = target.x - mobilePosition.x;
-        const dy = target.y - mobilePosition.y;
-        const distance = Math.hypot(dx, dy);
-
-        // The original car settles on the target within 0.15 grid units.
-        if (distance <= 0.15) {
-            arrive();
-            return;
-        }
-
-        // Find the shortest turn towards the target. Positive Y points upwards.
-        const targetHeading = Math.atan2(dy, dx);
-        const difference = targetHeading - mobileHeading;
-        const error = Math.atan2(Math.sin(difference), Math.cos(difference));
-
-        // Turn the body by up to six radians per second.
-        if (Math.abs(error) > 0.01) {
-            mobileHeading += Math.sign(error) * Math.min(Math.abs(error), 6 * dt);
-        }
-
-        // Point the front tyres into the turn, up to 0.6 radians on either side.
-        mobileSteering = Math.max(-0.6, Math.min(0.6, error));
-
-        // Slow down in a sharp turn. When facing away, turn before driving.
-        const alignment = Math.max(0, Math.cos(error));
-        const step = target.speed * alignment * dt;
-
-        if (step >= distance) {
-            arrive();
-            return;
-        }
-
-        // Drive in the direction the car now faces and update the coordinates.
-        displayMobilePosition(
-            mobilePosition.x + Math.cos(mobileHeading) * step,
-            mobilePosition.y + Math.sin(mobileHeading) * step
-        );
-
-        mobileFrameId = requestAnimationFrame(driveFrame);
+    for (const axle of [-9, 8]) {
+        ctx.moveTo(axle, -9);
+        ctx.lineTo(axle, 9);
     }
 
-    mobileFrameId = requestAnimationFrame(driveFrame);
+    ctx.stroke();
+
+    // Draw the dark-blue body and light-blue windscreen.
+    ctx.fillStyle = "#1d3557";
+    ctx.beginPath();
+    ctx.roundRect(-16, -9, 32, 18, 4);
+    ctx.fill();
+
+    ctx.fillStyle = "#a8dadc";
+    ctx.beginPath();
+    ctx.roundRect(-4, -6, 12, 12, 2);
+    ctx.fill();
+
+    // Add the rear detail and the two red lights at the front.
+    ctx.fillStyle = "#000";
+    ctx.beginPath();
+    ctx.arc(-8, 0, 1.5, 0, 2 * Math.PI);
+    ctx.fill();
+
+    ctx.fillStyle = "#e63946";
+    ctx.fillRect(10, -4, 6, 3);
+    ctx.fillRect(10, 1, 6, 3);
+
+    ctx.restore();
 }
+
+// Draw the grid, coloured axes, destination ring and car.
+function drawMobileGrid() {
+    const width = mobileCanvas.clientWidth;
+    if (!width || !mobileContext) return;
+
+    const height = Math.round(width * 0.6);
+
+    if (mobileCanvas.width !== width || mobileCanvas.height !== height) {
+        mobileCanvas.width = width;
+        mobileCanvas.height = height;
+    }
+
+    // Keep the car in the middle while camera tracking is active.
+    if (view.follow) {
+        view.x = car.x;
+        view.y = car.y;
+    }
+
+    const ctx = mobileContext;
+    const ox = width / 2 - view.x * view.scale;
+    const oy = height / 2 + view.y * view.scale;
+    const gap = view.scale * (view.scale < 10 ? 5 : 1);
+
+    ctx.clearRect(0, 0, width, height);
+    ctx.strokeStyle = "#e2e8f0";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+
+    for (let x = ox % gap; x < width; x += gap) {
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, height);
+    }
+
+    for (let y = oy % gap; y < height; y += gap) {
+        ctx.moveTo(0, y);
+        ctx.lineTo(width, y);
+    }
+
+    ctx.stroke();
+
+    // Use blue for the Y axis and red for the X axis.
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#2563eb";
+    ctx.beginPath();
+    ctx.moveTo(ox, 0);
+    ctx.lineTo(ox, height);
+    ctx.stroke();
+
+    ctx.strokeStyle = "#dc2626";
+    ctx.beginPath();
+    ctx.moveTo(0, oy);
+    ctx.lineTo(width, oy);
+    ctx.stroke();
+
+    ctx.font = "bold 14px Consolas, monospace";
+    ctx.fillStyle = "#2563eb";
+    ctx.fillText("Y+", ox + 10, 20);
+    ctx.fillStyle = "#dc2626";
+    ctx.fillText("X+", width - 28, oy - 10);
+
+    // The target marker moves with the grid. The car keeps its screen size.
+    const target = drive || car;
+    ctx.strokeStyle = "#e63946";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(
+        ox + target.x * view.scale,
+        oy - target.y * view.scale,
+        6, 0, 2 * Math.PI
+    );
+    ctx.stroke();
+
+    drawCar(ctx, ox + car.x * view.scale, oy - car.y * view.scale);
+}
+
+// Update the position, actual speed, movement time and pause button.
+function refreshMobile() {
+    mobileCurrentX.textContent = String(Number(car.x.toFixed(2)));
+    mobileCurrentY.textContent = String(Number(car.y.toFixed(2)));
+
+    motionStatus.textContent =
+        `Time: ${elapsed.toFixed(2)} s | ` +
+        `Speed: ${actualSpeed.toFixed(2)} grid units/s`;
+
+    pause.textContent = paused ? "Resume" : "Pause";
+    pause.disabled = !drive;
+    drawMobileGrid();
+}
+
+// Use the original steering rule on each animation frame.
+function advanceMobile(now) {
+    frame = null;
+    if (!drive || paused) return;
+
+    // Limit a single movement step when the browser returns from a slow frame.
+    const seconds = Math.max(0, (now - lastFrame) / 1000);
+    const dt = Math.min(seconds, 0.1);
+    lastFrame = now;
+    elapsed += seconds;
+
+    const dx = drive.x - car.x;
+    const dy = drive.y - car.y;
+    const distance = Math.hypot(dx, dy);
+
+    // Canvas angles turn clockwise, while positive grid Y points upwards.
+    const difference = Math.atan2(-dy, dx) - car.angle;
+    const error = Math.atan2(Math.sin(difference), Math.cos(difference));
+
+    // Slow down during a turn. If the target is behind, turn before driving.
+    const step = drive.speed * Math.max(0, Math.cos(error)) * dt;
+
+    if (distance > 0.15) {
+        if (Math.abs(error) > 0.01) {
+            car.angle += Math.sign(error) * Math.min(Math.abs(error), 6 * dt);
+        }
+
+        car.steering = Math.max(-0.6, Math.min(0.6, error));
+    }
+
+        // Stop at the target and keep the completed movement time visible.
+    if (distance <= 0.15 || step >= distance) {
+        car.x = drive.x;
+        car.y = drive.y;
+        car.steering = 0;
+        drive = null;
+        actualSpeed = 0;
+        setMobileBusy(false);
+    } else {
+        car.x += Math.cos(car.angle) * step;
+        car.y -= Math.sin(car.angle) * step;
+        actualSpeed = dt > 0 ? step / dt : 0;
+        frame = requestAnimationFrame(advanceMobile);
+    }
+
+    refreshMobile();
+}
+
+// The existing form calls this after Spring accepts the movement.
+function animateMobileMovement(target) {
+    drive = target;
+    elapsed = 0;
+    paused = false;
+    lastFrame = performance.now();
+
+    refreshMobile();
+    frame = requestAnimationFrame(advanceMobile);
+}
+
+// Reset the car and camera when the signed-in account changes.
+function resetMobile() {
+    cancelAnimationFrame(frame);
+    frame = null;
+    drive = null;
+    drag = null;
+    paused = false;
+    elapsed = 0;
+    actualSpeed = 0;
+
+    Object.assign(car, { x: 0, y: 0, angle: 0, steering: 0 });
+    Object.assign(view, { x: 0, y: 0, scale: 20, follow: true });
+
+    mobileForm.reset();
+    mobileMessage.hidden = true;
+    setMobileBusy(false);
+    refreshMobile();
+}
+
+// Freeze the car and resume from the same position and direction.
+pause.addEventListener("click", () => {
+    if (!drive) return;
+
+    paused = !paused;
+
+    if (paused) {
+        cancelAnimationFrame(frame);
+        frame = null;
+        actualSpeed = 0;
+    } else {
+        lastFrame = performance.now();
+        frame = requestAnimationFrame(advanceMobile);
+    }
+
+    refreshMobile();
+});
+
+// Zoom around the pointer or the centre of the canvas.
+function zoomMobile(factor, x = 0, y = 0) {
+    const old = view.scale;
+    view.scale = Math.max(5, Math.min(150, old * factor));
+    view.follow = false;
+
+    view.x += x * (1 / old - 1 / view.scale);
+    view.y -= y * (1 / old - 1 / view.scale);
+    drawMobileGrid();
+}
+
+document.getElementById("mobile-zoom-in").onclick = () => zoomMobile(1.5);
+document.getElementById("mobile-zoom-out").onclick = () => zoomMobile(1 / 1.5);
+
+recenter.onclick = () => {
+    view.follow = true;
+    drawMobileGrid();
+};
+
+mobileCanvas.addEventListener("wheel", event => {
+    event.preventDefault();
+    const box = mobileCanvas.getBoundingClientRect();
+
+    zoomMobile(
+        event.deltaY < 0 ? 1.1 : 1 / 1.1,
+        event.clientX - box.left - box.width / 2,
+        event.clientY - box.top - box.height / 2
+    );
+}, { passive: false });
+
+// Pan with a mouse or touch. Recenter turns camera tracking back on.
+mobileCanvas.onpointerdown = event => {
+    if (event.button !== 0 || drag) return;
+
+    view.follow = false;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    mobileCanvas.setPointerCapture(event.pointerId);
+};
+
+mobileCanvas.onpointermove = event => {
+    if (!drag || drag.id !== event.pointerId) return;
+
+    view.x -= (event.clientX - drag.x) / view.scale;
+    view.y += (event.clientY - drag.y) / view.scale;
+
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    drawMobileGrid();
+};
+
+mobileCanvas.onlostpointercapture = () => {
+    drag = null;
+};
+
+// Redraw when the mobile panel opens or the browser changes size.
+new ResizeObserver(drawMobileGrid).observe(mobileCanvas);
 
 // Save the command through the backend before starting the animation.
 async function handleMobileSubmit(event) {
@@ -1286,75 +1395,9 @@ async function handleMobileSubmit(event) {
     }
 }
 
-// Change the grid scale while keeping its centre in the same place.
-function zoomMobileGrid(factor) {
-    mobileView.scale = Math.min(96, Math.max(6, mobileView.scale * factor));
-    drawMobileGrid();
-}
-
-document.getElementById("mobile-zoom-in").addEventListener("click", () => {
-    zoomMobileGrid(1.5);
-});
-
-document.getElementById("mobile-zoom-out").addEventListener("click", () => {
-    zoomMobileGrid(1 / 1.5);
-});
-
-// Centre the view on the robot and keep the selected zoom level.
-document.getElementById("mobile-recenter").addEventListener("click", () => {
-    mobileView.x = mobilePosition.x;
-    mobileView.y = mobilePosition.y;
-    drawMobileGrid();
-});
-
-// Remember where the user starts dragging with a mouse, pen or finger.
-mobileCanvas.addEventListener("pointerdown", (event) => {
-    if (event.button !== 0 || mobileDrag !== null) {
-        return;
-    }
-
-    mobileDrag = {
-        id: event.pointerId,
-        x: event.clientX,
-        y: event.clientY
-    };
-
-    mobileCanvas.setPointerCapture(event.pointerId);
-});
-
-// Convert the pointer distance to grid units, including on smaller screens.
-mobileCanvas.addEventListener("pointermove", (event) => {
-    if (!mobileDrag || mobileDrag.id !== event.pointerId) {
-        return;
-    }
-
-    const bounds = mobileCanvas.getBoundingClientRect();
-
-    if (bounds.width === 0 || bounds.height === 0) {
-        return;
-    }
-
-    const dx = (event.clientX - mobileDrag.x) * mobileCanvas.width / bounds.width;
-    const dy = (event.clientY - mobileDrag.y) * mobileCanvas.height / bounds.height;
-
-    mobileView.x -= dx / mobileView.scale;
-    mobileView.y += dy / mobileView.scale;
-    mobileDrag.x = event.clientX;
-    mobileDrag.y = event.clientY;
-
-    drawMobileGrid();
-});
-
-// Pointer capture ends when the user releases or cancels the drag.
-mobileCanvas.addEventListener("lostpointercapture", (event) => {
-    if (mobileDrag && mobileDrag.id === event.pointerId) {
-        mobileDrag = null;
-    }
-});
-
-// Connect the form and draw the starting position before opening the panel.
+// Connect the movement form and draw the car at its starting position.
 mobileForm.addEventListener("submit", handleMobileSubmit);
-displayMobilePosition(0, 0);
+refreshMobile();
 
-// Restore the session after all controls and playback variables are ready.
+// Restore the account after all simulator controls are ready.
 const sessionStartup = restoreLoginSession();
