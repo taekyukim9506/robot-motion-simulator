@@ -47,6 +47,11 @@ function showScreen(screenId) {
     // Create or resize the 3D view after the arm screen becomes visible.
     if (targetId === "arm-screen") {
         void showArmScene();
+        void loadArmHistory();
+    }
+
+    if (targetId === "mobile-screen") {
+        void loadMobileHistory();
     }
 
     // Move keyboard focus to the heading of the selected screen.
@@ -262,6 +267,11 @@ function updateAccountControls() {
     if (!signedIn) {
         resetArm();
         resetMobile();
+        armHistoryList.replaceChildren();
+        armHistoryStatus.textContent = "";
+        mobileHistoryRequest++;
+        mobileHistoryList.replaceChildren();
+        mobileHistoryStatus.textContent = "";
     }
 
     userGreeting.hidden = !signedIn;
@@ -474,6 +484,81 @@ loginForm.addEventListener("submit", handleLoginSubmit);
 logoutButton.addEventListener("click", handleLogout);
 
 // Store the arm form and its feedback elements.
+const armHistoryList = document.getElementById("arm-history-list");
+const armHistoryStatus = document.getElementById("arm-history-status");
+let historyRequest = 0;
+
+// Save the final timer value on the command that just finished.
+async function saveMovementTime(robot, id, seconds) {
+    const account = currentAccount;
+    if (!account) return;
+
+    try {
+        const response = await fetch(`/api/${robot}/history/${id}/complete`, {
+            method: "POST",
+            credentials: "same-origin",
+            headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": account.csrfToken
+            },
+            body: JSON.stringify({ durationSeconds: seconds })
+        });
+
+        if (!response.ok) throw new Error("Could not save duration");
+        if (account !== currentAccount) return;
+
+        if (robot === "arm") await loadArmHistory();
+        else await loadMobileHistory();
+    } catch {
+        if (account !== currentAccount) return;
+        const status = document.getElementById(`${robot}-history-status`);
+        status.textContent = "Movement finished, but its time could not be saved.";
+    }
+}
+
+// Read this account's saved commands in the order returned by Spring.
+async function loadArmHistory() {
+    const account = currentAccount;
+    const request = ++historyRequest;
+    if (!account) return;
+
+    armHistoryStatus.textContent = "Loading arm history…";
+
+    try {
+        const response = await fetch("/api/arm/history", {
+            credentials: "same-origin"
+        });
+
+        if (!response.ok) throw new Error("History request failed");
+
+        const movements = await response.json();
+        if (!Array.isArray(movements) || !movements.every(isArmMovementResponse)) {
+            throw new Error("Invalid history");
+        }
+
+        // An older request must not overwrite a newer list.
+        if (request !== historyRequest || account !== currentAccount) return;
+
+        const rows = movements.slice().reverse().map(move => {
+            const row = document.createElement("li");
+            row.textContent = `Roll: ${move.roll}° | Pitch: ${move.pitch}° | ` +
+                `Yaw: ${move.yaw}° | Speed: ${move.speed}°/s`;
+            
+                if (Number.isFinite(move.durationSeconds)) {
+                row.textContent += ` | Time: ${move.durationSeconds.toFixed(1)} s`;
+            }
+            return row;
+        });
+
+        armHistoryList.replaceChildren(...rows);
+        armHistoryStatus.textContent = rows.length ? "" : "No saved arm commands yet.";
+    } catch {
+        if (request !== historyRequest || account !== currentAccount) return;
+
+        armHistoryList.replaceChildren();
+        armHistoryStatus.textContent = "Could not load arm history. Reopen the arm panel to retry.";
+    }
+}
 const armForm = document.getElementById("arm-form");
 const armMessage = document.getElementById("arm-message");
 const armSubmitButton = armForm.querySelector('button[type="submit"]');
@@ -680,6 +765,7 @@ async function handleArmSubmit(event) {
 
         // Start moving only after the backend accepts and saves the command.
         startArmMotion(result);
+        void loadArmHistory();
         showArmMessage("Movement accepted.", true);
     } catch (error) {
         showArmMessage(
@@ -784,6 +870,7 @@ function startArmMotion(target) {
     // An accepted command may already match the current pose.
     if (duration === 0) {
         updateArmPose(target);
+        void saveMovementTime("arm", target.id, 0);
         return;
     }
 
@@ -816,6 +903,7 @@ function displayArmAtTime(now) {
     // Use the exact target at the end to avoid a small rounding difference.
     if (elapsed >= motion.duration) {
         updateArmPose(motion.target);
+        void saveMovementTime("arm", motion.target.id, elapsed);
         stopArmPlayback();
         return true;
     }
@@ -915,6 +1003,50 @@ resetViewButton.addEventListener("click", () => {
 });
 
 // Connect the mobile form, position display and canvas to the simulator.
+const mobileHistoryList = document.getElementById("mobile-history-list");
+const mobileHistoryStatus = document.getElementById("mobile-history-status");
+let mobileHistoryRequest = 0;
+
+// Load the saved destinations for the signed-in user.
+async function loadMobileHistory() {
+    const account = currentAccount;
+    if (!account) return;
+
+    const request = ++mobileHistoryRequest;
+    mobileHistoryStatus.textContent = "Loading mobile history…";
+
+    try {
+        const response = await fetch("/api/mobile/history", {
+            credentials: "same-origin"
+        });
+        if (!response.ok) throw new Error("History request failed");
+
+        const movements = await response.json();
+        if (!Array.isArray(movements)) throw new Error("Invalid history");
+
+        // Ignore an old response after another load or account change.
+        if (request !== mobileHistoryRequest || account !== currentAccount) return;
+
+        const rows = movements.slice().reverse().map(move => {
+            const row = document.createElement("li");
+            row.textContent = `X: ${move.x} | Y: ${move.y} | Speed: ${move.speed} grid units/s`;
+            
+            if (Number.isFinite(move.durationSeconds)) {
+                row.textContent += ` | Time: ${move.durationSeconds.toFixed(2)} s`;
+            }
+            return row;
+        });
+
+        mobileHistoryList.replaceChildren(...rows);
+        mobileHistoryStatus.textContent = rows.length ? "" : "No saved mobile commands yet.";
+    } catch {
+        if (request !== mobileHistoryRequest || account !== currentAccount) return;
+
+        mobileHistoryList.replaceChildren();
+        mobileHistoryStatus.textContent = "Could not load mobile history. Reopen the panel to retry.";
+    }
+}
+
 const mobileForm = document.getElementById("mobile-form");
 const mobileMessage = document.getElementById("mobile-message");
 const mobileCanvas = document.getElementById("mobile-grid");
@@ -1192,6 +1324,7 @@ function advanceMobile(now) {
         car.x = drive.x;
         car.y = drive.y;
         car.steering = 0;
+        void saveMovementTime("mobile", drive.id, elapsed);
         drive = null;
         actualSpeed = 0;
         setMobileBusy(false);
@@ -1387,6 +1520,7 @@ async function handleMobileSubmit(event) {
 
         showMobileMessage("Movement accepted.", true);
         animateMobileMovement(result);
+        void loadMobileHistory();
     } catch (error) {
         if (currentAccount === account) {
             showMobileMessage("Unable to connect to the server. Please try again.");

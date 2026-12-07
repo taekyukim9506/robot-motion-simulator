@@ -125,7 +125,7 @@
         <!-- Explain the purpose of the arm controls. -->
         <header class="panel-heading">
             <h1>3D Robotic Arm Control</h1>
-            <p>Set the arm angles and speed to explore its movement.</p>
+            <p>Set the arm angles and speed to see its movement.</p>
         </header>
 
         <!-- Place the movement form beside the 3D scene on wider screens. -->
@@ -277,6 +277,13 @@
                         Reset view
                     </button>
                 </div>
+                
+                <!-- Show this user's saved arm commands below the controls. -->
+                <section aria-labelledby="arm-history-title">
+                    <h2 id="arm-history-title">Arm movement history</h2>
+                    <p id="arm-history-status" role="status"></p>
+                    <ol id="arm-history-list" reversed></ol>
+                </section>
 
                 <!-- Explain the camera controls for a mouse or touchscreen. -->
                 <p class="form-note">
@@ -423,6 +430,13 @@
                     Drag the grid to pan. Select Recenter to bring the robot
                     back to the centre of the view.
                 </p>
+
+                <!-- Show saved destinations below the mobile grid controls. -->
+                <section aria-labelledby="mobile-history-title">
+                    <h2 id="mobile-history-title">Mobile movement history</h2>
+                    <p id="mobile-history-status" role="status"></p>
+                    <ol id="mobile-history-list" reversed></ol>
+                </section>
             </div>
         </div>
     </section>

@@ -36,6 +36,17 @@ public class MobileMovement {
     @Column(nullable = false)
     private double speed;
 
+    // The duration is unknown until the animation finishes.
+    private Double durationSeconds;
+
+    public Double getDurationSeconds() {
+        return durationSeconds;
+    }
+
+    public void setDurationSeconds(double durationSeconds) {
+        this.durationSeconds = durationSeconds;
+    }
+
     // JPA uses this constructor when reading a movement from the database.
     protected MobileMovement() {
     }

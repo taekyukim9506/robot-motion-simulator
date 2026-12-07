@@ -53,6 +53,23 @@ public class ArmController {
                 .body(saved);
     }
 
+    public record CompletionRequest(Double durationSeconds) {}
+
+    @PostMapping("/history/{id}/complete")
+    public ResponseEntity<Void> completeMovement(
+            @org.springframework.web.bind.annotation.PathVariable("id") Long id,
+            @RequestBody CompletionRequest completion,
+            HttpServletRequest request,
+            @RequestHeader(name = "X-CSRF-Token", required = false) String token) {
+
+        HttpSession session = request.getSession(false);
+        UserAccount account = sessionService.requireAccount(session);
+        sessionService.requireCsrfToken(session, token);
+
+        movementService.completeMovement(account, id, completion.durationSeconds());
+        return ResponseEntity.noContent().build();
+    }
+
     // Return only the history belonging to the signed-in account.
     @GetMapping("/history")
     public ResponseEntity<List<MovementResponse>> history(

@@ -35,7 +35,7 @@ public class MobileMovementService {
     }
 
     // Return the fields that app.js needs to start the car animation.
-    public record MovementResponse(Long id, double x, double y, double speed) {
+    public record MovementResponse(Long id, double x, double y, double speed, Double durationSeconds) {
     }
 
     // Save a valid command and remove old entries in the same transaction.
@@ -132,13 +132,34 @@ public class MobileMovementService {
         return value;
     }
 
+    @Transactional
+    public void completeMovement(UserAccount account, Long id, Double seconds) {
+        if (seconds == null || !Double.isFinite(seconds) || seconds < 0) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Invalid movement duration."
+            );
+        }
+
+        var owner = lockAccount(account);
+        var movement = movementRepository.findByIdAndUser_Id(id, owner.getId())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Movement not found."
+                ));
+
+        // Keep the first recorded finish time if the request is repeated.
+        if (movement.getDurationSeconds() == null) {
+            movement.setDurationSeconds(seconds);
+        }
+    }
+
     // Give the browser movement details without including the user's account.
     private MovementResponse toResponse(MobileMovement movement) {
         return new MovementResponse(
                 movement.getId(),
                 movement.getX(),
                 movement.getY(),
-                movement.getSpeed()
+                movement.getSpeed(),
+                movement.getDurationSeconds()
         );
     }
 

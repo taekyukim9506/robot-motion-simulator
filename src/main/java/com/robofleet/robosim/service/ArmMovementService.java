@@ -45,12 +45,7 @@ public class ArmMovementService {
     }
 
     // Return movement details without exposing the account entity.
-    public record MovementResponse(
-            Long id,
-            double roll,
-            double pitch,
-            double yaw,
-            double speed) {
+    public record MovementResponse(Long id, double roll, double pitch, double yaw, double speed, Double durationSeconds) {
     }
 
     // Validate a command and keep only the user's latest 50 movements.
@@ -185,6 +180,26 @@ public class ArmMovementService {
         }
     }
 
+    @Transactional
+    public void completeMovement(UserAccount account, Long id, Double seconds) {
+        if (seconds == null || !Double.isFinite(seconds) || seconds < 0) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST, "Invalid movement duration."
+            );
+        }
+
+        var owner = lockAccount(account);
+        var movement = movementRepository.findByIdAndUser_Id(id, owner.getId())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Movement not found."
+                ));
+
+        // Keep the first recorded finish time if the request is repeated.
+        if (movement.getDurationSeconds() == null) {
+            movement.setDurationSeconds(seconds);
+        }
+    }
+
     // Build the public response using only movement information.
     private MovementResponse toResponse(ArmMovement movement) {
         return new MovementResponse(
@@ -192,7 +207,8 @@ public class ArmMovementService {
                 movement.getRoll(),
                 movement.getPitch(),
                 movement.getYaw(),
-                movement.getSpeed()
+                movement.getSpeed(),
+                movement.getDurationSeconds()
         );
     }
 

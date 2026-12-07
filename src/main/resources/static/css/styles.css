@@ -529,3 +529,39 @@ body {
     }
 }
 
+/* Place the heading above the history box. */
+#arm-history-title,
+#mobile-history-title {
+    margin: 16px 0 8px;
+}
+
+/* Remove the empty status paragraph's spacing when commands are listed. */
+#arm-history-status:empty,
+#mobile-history-status:empty {
+    display: none;
+}
+
+/* Put only the numbered commands inside the scrollable box. */
+#arm-history-list,
+#mobile-history-list {
+    min-height: 48px;
+    max-height: 220px;
+    overflow-y: auto;
+    margin: 0;
+    padding: 8px 12px 8px 36px;
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 8px;
+}
+
+/* Separate the rows while keeping their numbers visible. */
+#arm-history-list li,
+#mobile-history-list li {
+    padding: 6px 4px;
+    overflow-wrap: anywhere;
+}
+
+#arm-history-list li + li,
+#mobile-history-list li + li {
+    border-top: 1px solid #e2e8f0;
+}

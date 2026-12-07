@@ -261,3 +261,33 @@ test("returns to login when the movement session has expired", async ({ page }) 
     await page.locator("#launch-arm-btn").click();
     await expect(page.locator("#login-screen")).toBeVisible();
 });
+
+test("shows saved arm commands in history", async ({ page }) => {
+    // Start with one command that the user saved earlier.
+    const history = [{ id: 1, roll: 0, pitch: 5, yaw: 90, speed: 20 }];
+
+    await page.route("**/api/arm/history", route =>
+        route.fulfill({ json: history })
+    );
+
+    await page.route("**/api/arm/move", route => {
+        const saved = { id: 2, ...route.request().postDataJSON() };
+        history.push(saved);
+        return route.fulfill({ status: 201, json: saved });
+    });
+
+    // Opening the panel should show the earlier command.
+    await openArm(page);
+    const rows = page.locator("#arm-history-list li");
+    const first = "Roll: 0° | Pitch: 5° | Yaw: 90° | Speed: 20°/s";
+    await expect(rows).toHaveText([first]);
+
+    // Saving another command should add a row and keep the first one.
+    await fillMovement(page, { yaw: 720 });
+    await moveButton(page).click();
+
+    await expect(rows).toHaveText([
+        "Roll: 10.5° | Pitch: -20.5° | Yaw: 720° | Speed: 15°/s",
+        first
+    ]);
+});

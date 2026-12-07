@@ -32,6 +32,17 @@ public class ArmMovement {
     @Column(nullable = false)
     private double speed;
 
+    // The duration is unknown until the animation finishes.
+    private Double durationSeconds;
+
+    public Double getDurationSeconds() {
+        return durationSeconds;
+    }
+
+    public void setDurationSeconds(double durationSeconds) {
+        this.durationSeconds = durationSeconds;
+    }
+
     // Allow JPA to create objects when reading database records.
     protected ArmMovement() {
     }
