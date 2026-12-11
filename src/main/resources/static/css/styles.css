@@ -530,11 +530,34 @@ body {
 }
 
 /* Place the heading above the history box. */
-#arm-history-title,
-#mobile-history-title {
+/* Keep the title on the left and the history controls on the right. */
+.history-header {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 16px;
     margin: 16px 0 8px;
 }
 
+#arm-history-title,
+#mobile-history-title {
+    margin: 0;
+}
+
+/* On narrow screens, the buttons can move below the title. */
+.history-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-left: auto;
+}
+
+/* Keep the existing button colours but size each button to its label. */
+.history-actions .button1-btn {
+    width: auto;
+    padding: 8px 12px;
+}
 /* Remove the empty status paragraph's spacing when commands are listed. */
 #arm-history-status:empty,
 #mobile-history-status:empty {
@@ -564,4 +587,35 @@ body {
 #arm-history-list li + li,
 #mobile-history-list li + li {
     border-top: 1px solid #e2e8f0;
+}
+
+/* Let the user select a command by clicking anywhere on its text row. */
+.history-row-button {
+    display: block;
+    width: 100%;
+    padding: 6px 8px;
+    border: 0;
+    border-left: 4px solid transparent;
+    border-radius: 4px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.history-row-button:hover {
+    background-color: #e8eef5;
+}
+
+/* Keep the selected command visible after the pointer moves away. */
+.history-row-button[aria-pressed="true"] {
+    background-color: #dbeafe;
+    border-left-color: #1d4ed8;
+    color: #17365d;
+}
+
+.history-row-button:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
 }

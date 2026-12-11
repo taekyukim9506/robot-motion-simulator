@@ -213,6 +213,26 @@
                     aria-atomic="true"
                     hidden
                 ></p>
+                                <!-- Run several arm commands in the order entered. -->
+                <div class="form-field">
+                    <label for="arm-sequence">Arm movement sequence</label>
+                    <textarea
+                        id="arm-sequence"
+                        rows="4"
+                        placeholder="30, 0, 0, 30&#10;30, 30, 0, 30"
+                        aria-describedby="arm-sequence-help"
+                    ></textarea>
+                    <p id="arm-sequence-help" class="form-note">
+                        Enter one movement per line: roll, pitch, yaw, speed.
+                        The arm waits 0.5 seconds between movements.
+                    </p>
+                </div>
+
+                <button id="arm-sequence-run" class="button1-btn" type="button">
+                    Run arm sequence
+                </button>
+
+                <p id="arm-sequence-status" role="status"></p>
             </form>
 
             <!-- Display the 3D arm beside the movement controls. -->
@@ -280,7 +300,19 @@
                 
                 <!-- Show this user's saved arm commands below the controls. -->
                 <section aria-labelledby="arm-history-title">
-                    <h2 id="arm-history-title">Arm movement history</h2>
+                    <div class="history-header">
+                        <h2 id="arm-history-title">Arm movement history</h2>
+
+                        <div class="history-actions">
+                            <button id="arm-replay" class="button1-btn" type="button">
+                                Replay selected
+                            </button>
+                            <button id="arm-clear-history" class="button1-btn" type="button">
+                                Clear arm history
+                            </button>
+                        </div>
+                    </div>
+
                     <p id="arm-history-status" role="status"></p>
                     <ol id="arm-history-list" reversed></ol>
                 </section>
@@ -433,7 +465,19 @@
 
                 <!-- Show saved destinations below the mobile grid controls. -->
                 <section aria-labelledby="mobile-history-title">
-                    <h2 id="mobile-history-title">Mobile movement history</h2>
+                    <div class="history-header">
+                        <h2 id="mobile-history-title">Mobile movement history</h2>
+
+                        <div class="history-actions">
+                            <button id="mobile-replay" class="button1-btn" type="button">
+                                Replay selected
+                            </button>
+                            <button id="mobile-clear-history" class="button1-btn" type="button">
+                                Clear mobile history
+                            </button>
+                        </div>
+                    </div>
+
                     <p id="mobile-history-status" role="status"></p>
                     <ol id="mobile-history-list" reversed></ol>
                 </section>
@@ -673,6 +717,7 @@
     </section>
 
     <!-- Load JavaScript after all screen elements are available. -->
+    <script src="js/sequence-parser.js"></script>
     <script src="js/app.js"></script>
 </body>
 </html>

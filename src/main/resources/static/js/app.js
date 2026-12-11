@@ -12,6 +12,7 @@ const screens = [
 
 // Keep account state in memory and restore it from the backend.
 let currentAccount = null;
+let activeArmSequence = null;
 let sessionReady = false;
 
 // Keep one scene and the latest accepted pose for the current account.
@@ -265,6 +266,8 @@ function updateAccountControls() {
 
     // Clear the previous account's displayed pose when signed out.
     if (!signedIn) {
+        selectedHistoryId.arm = null;
+        selectedHistoryId.mobile = null;
         resetArm();
         resetMobile();
         armHistoryList.replaceChildren();
@@ -483,6 +486,37 @@ async function handleLogout() {
 loginForm.addEventListener("submit", handleLoginSubmit);
 logoutButton.addEventListener("click", handleLogout);
 
+// Remember the saved command ID, not its changing position in the list.
+const selectedHistoryId = { arm: null, mobile: null };
+
+// Turn the existing row text into a button without changing its number or time.
+const historyCommands = new WeakMap();
+
+function makeHistoryRowSelectable(row, robot, movement) {
+    const movementId = movement.id;
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "history-row-button";
+    button.textContent = row.textContent;
+    button.setAttribute(
+        "aria-pressed",
+        String(selectedHistoryId[robot] === movementId)
+    );
+
+    button.addEventListener("click", () => {
+        selectedHistoryId[robot] = movementId;
+
+        // Change only the buttons in this robot's list.
+        const list = row.parentElement;
+        for (const other of list.querySelectorAll(".history-row-button")) {
+            other.setAttribute("aria-pressed", String(other === button));
+        }
+    });
+    
+    historyCommands.set(button, movement);
+    row.replaceChildren(button);
+}
+
 // Store the arm form and its feedback elements.
 const armHistoryList = document.getElementById("arm-history-list");
 const armHistoryStatus = document.getElementById("arm-history-status");
@@ -490,7 +524,11 @@ let historyRequest = 0;
 
 // Save the final timer value on the command that just finished.
 async function saveMovementTime(robot, id, seconds) {
+    // A replay has no command ID of its own. Only a new move saves its time.
+    if (id == null) return;
+
     const account = currentAccount;
+
     if (!account) return;
 
     try {
@@ -547,6 +585,8 @@ async function loadArmHistory() {
                 if (Number.isFinite(move.durationSeconds)) {
                 row.textContent += ` | Time: ${move.durationSeconds.toFixed(1)} s`;
             }
+
+            makeHistoryRowSelectable(row, "arm", move);
             return row;
         });
 
@@ -694,17 +734,17 @@ function handleArmSessionExpired() {
 }
 
 // Validate and submit a movement using the current account's session token.
-async function handleArmSubmit(event) {
+async function handleArmSubmit(event, sequenceCommand = null) {
     event.preventDefault();
 
     // Accept one command at a time, including while the arm is paused.
-    if (armRequestInProgress || armMotion !== null) {
+        if (armRequestInProgress || armMotion !== null || (activeArmSequence !== null && sequenceCommand === null)) {
         return;
     }
 
     clearArmMessage();
 
-    const command = readArmCommand();
+    const command = sequenceCommand ?? readArmCommand();
 
     if (!command) {
         return;
@@ -767,6 +807,7 @@ async function handleArmSubmit(event) {
         startArmMotion(result);
         void loadArmHistory();
         showArmMessage("Movement accepted.", true);
+        return true;
     } catch (error) {
         showArmMessage(
             "Unable to connect to the server. Please try again."
@@ -982,6 +1023,7 @@ function toggleArmPause() {
 
 // Return the simulator to its starting pose without saving another command.
 function resetArm() {
+    cancelArmSequence();
     stopArmPlayback();
     updateArmPose({ roll: 0, pitch: 0, yaw: 0 });
 
@@ -1034,6 +1076,8 @@ async function loadMobileHistory() {
             if (Number.isFinite(move.durationSeconds)) {
                 row.textContent += ` | Time: ${move.durationSeconds.toFixed(2)} s`;
             }
+
+            makeHistoryRowSelectable(row, "mobile", move);
             return row;
         });
 
@@ -1532,6 +1576,192 @@ async function handleMobileSubmit(event) {
 // Connect the movement form and draw the car at its starting position.
 mobileForm.addEventListener("submit", handleMobileSubmit);
 refreshMobile();
+
+// Read the selected command from the rows currently shown in this panel.
+function getSelectedHistoryCommand(robot) {
+    const list = document.getElementById(`${robot}-history-list`);
+    const button = list.querySelector('button[aria-pressed="true"]');
+    return button ? historyCommands.get(button) : null;
+}
+
+document.getElementById("arm-replay").addEventListener("click", () => {
+    if (!currentAccount) return;
+
+    if (activeArmSequence !== null || armRequestInProgress || armMotion !== null) {
+        showArmMessage("Finish or reset the current movement before replaying.");
+        return;
+    }
+
+    const move = getSelectedHistoryCommand("arm");
+    if (!move) {
+        showArmMessage("Select an arm history row first.");
+        return;
+    }
+
+    // Pass only the motion values. The saved row and its time stay unchanged.
+    const { roll, pitch, yaw, speed } = move;
+    startArmMotion({ roll, pitch, yaw, speed });
+    setArmBusy(false);
+    showArmMessage("Replaying the selected arm command.", true);
+});
+
+document.getElementById("mobile-replay").addEventListener("click", () => {
+    if (!currentAccount) return;
+
+    if (mobileBusy) {
+        showMobileMessage("Finish or reset the current movement before replaying.");
+        return;
+    }
+
+    const move = getSelectedHistoryCommand("mobile");
+    if (!move) {
+        showMobileMessage("Select a mobile history row first.");
+        return;
+    }
+
+    const { x, y, speed } = move;
+    setMobileBusy(true);
+    animateMobileMovement({ x, y, speed });
+    showMobileMessage("Replaying the selected mobile command.", true);
+});
+
+// Clear only this account's saved commands for the selected robot.
+async function clearRobotHistory(robot) {
+    const account = currentAccount;
+    if (!account) return;
+
+    const isArm = robot === "arm";
+    const list = isArm ? armHistoryList : mobileHistoryList;
+    const status = isArm ? armHistoryStatus : mobileHistoryStatus;
+    const button = document.getElementById(`${robot}-clear-history`);
+
+    if (button.disabled) return;
+
+    // Let an active movement finish saving its time before clearing it.
+    if (isArm ? activeArmSequence !== null || armRequestInProgress || armMotion !== null : mobileBusy) {
+        status.textContent = "Finish or reset the current movement before clearing history.";
+        return;
+    }
+
+    if (!window.confirm(`Clear all saved ${robot} commands?`)) return;
+
+    button.disabled = true;
+
+    try {
+        const response = await fetch(`/api/${robot}/history`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            headers: { "X-CSRF-Token": account.csrfToken }
+        });
+
+        if (currentAccount !== account) return;
+        if (!response.ok) throw new Error("Clear request failed");
+
+        // An older history request must not put deleted rows back on screen.
+        if (isArm) historyRequest++;
+        else mobileHistoryRequest++;
+
+        selectedHistoryId[robot] = null;
+        list.replaceChildren();
+        status.textContent = `No saved ${robot} commands yet.`;
+    } catch {
+        if (currentAccount === account) {
+            status.textContent = "Could not clear history. Reopen the panel to check and retry.";
+        }
+    } finally {
+        button.disabled = false;
+    }
+}
+
+document.getElementById("arm-clear-history").addEventListener("click", () => {
+    void clearRobotHistory("arm");
+});
+
+document.getElementById("mobile-clear-history").addEventListener("click", () => {
+    void clearRobotHistory("mobile");
+});
+
+const armSequenceInput = document.getElementById("arm-sequence");
+const armSequenceRun = document.getElementById("arm-sequence-run");
+const armSequenceStatus = document.getElementById("arm-sequence-status");
+
+const waitMs = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+// Stop the remaining commands. The existing reset code stops the current motion.
+function cancelArmSequence() {
+    if (activeArmSequence === null) return;
+
+    activeArmSequence = null;
+    armSequenceRun.disabled = false;
+    armSequenceInput.disabled = false;
+    armSequenceStatus.textContent = "Sequence stopped.";
+}
+
+armSequenceRun.addEventListener("click", async () => {
+    if (!currentAccount || activeArmSequence !== null) return;
+
+    if (armRequestInProgress || armMotion !== null) {
+        armSequenceStatus.textContent =
+            "Finish or reset the current arm movement first.";
+        return;
+    }
+
+    const run = {};
+    const account = currentAccount;
+    activeArmSequence = run;
+    armSequenceRun.disabled = true;
+    armSequenceInput.disabled = true;
+
+    const isCurrent = () =>
+        activeArmSequence === run && currentAccount === account;
+
+    try {
+        if (!isCurrent()) return;
+
+        // Validate every line before saving or moving anything.
+        const commands = parseSequence("arm", armSequenceInput.value);
+
+        for (const [index, command] of commands.entries()) {
+            if (!isCurrent()) return;
+
+            armSequenceStatus.textContent =
+                `Running movement ${index + 1} of ${commands.length}.`;
+
+            const accepted = await handleArmSubmit(new Event("submit"), command);
+            if (!isCurrent()) return;
+
+            if (!accepted) {
+                armSequenceStatus.textContent =
+                    `Sequence stopped at movement ${index + 1}.`;
+                return;
+            }
+
+            // A paused arm still has an active motion, so the next line waits.
+            while (isCurrent() && armMotion !== null) {
+                await waitMs(25);
+            }
+
+            if (!isCurrent()) return;
+
+            if (index < commands.length - 1) {
+                await waitMs(500);
+            }
+        }
+
+        if (isCurrent()) {
+            armSequenceStatus.textContent =
+                `Sequence complete: ${commands.length} movements.`;
+        }
+    } catch (error) {
+        if (isCurrent()) armSequenceStatus.textContent = error.message;
+    } finally {
+        if (activeArmSequence === run) {
+            activeArmSequence = null;
+            armSequenceRun.disabled = false;
+            armSequenceInput.disabled = false;
+        }
+    }
+});
 
 // Restore the account after all simulator controls are ready.
 const sessionStartup = restoreLoginSession();
