@@ -418,6 +418,26 @@
                     aria-atomic="true"
                     hidden
                 ></p>
+                <!-- Enter the destinations in the order the car should visit them. -->
+                <div class="form-field">
+                    <label for="mobile-path">Mobile waypoint path</label>
+                    <textarea
+                        id="mobile-path"
+                        rows="4"
+                        placeholder="4, 0, 2&#10;4, 3, 2"
+                        aria-describedby="mobile-path-help"
+                    ></textarea>
+                    <p id="mobile-path-help" class="form-note">
+                        Enter one waypoint per line: X, Y, speed.
+                        The car waits 0.5 seconds between waypoints.
+                    </p>
+                </div>
+
+                <button id="mobile-path-run" class="button1-btn" type="button">
+                    Run mobile path
+                </button>
+
+                <p id="mobile-path-status" role="status"></p>
             </form>
 
             <!-- Show the robot's position and the controls for the grid view. -->

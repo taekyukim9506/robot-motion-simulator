@@ -1115,6 +1115,10 @@ let elapsed = 0;
 let actualSpeed = 0;
 let paused = false;
 let mobileBusy = false;
+let activeMobilePath = null;
+const mobilePathInput = document.getElementById("mobile-path");
+const mobilePathRun = document.getElementById("mobile-path-run");
+const mobilePathStatus = document.getElementById("mobile-path-status");
 let drag = null;
 
 // Place Pause and Reset beside the camera's Recenter button.
@@ -1157,7 +1161,7 @@ function showMobileMessage(text, success = false) {
 // Allow one movement request at a time.
 function setMobileBusy(busy) {
     mobileBusy = busy;
-    mobileMoveButton.disabled = busy;
+    mobileMoveButton.disabled = busy || activeMobilePath !== null;
 
     for (const input of Object.values(mobileInputs)) {
         input.disabled = busy;
@@ -1395,6 +1399,10 @@ function animateMobileMovement(target) {
 
 // Reset the car and camera when the signed-in account changes.
 function resetMobile() {
+    activeMobilePath = null;
+    mobilePathRun.disabled = false;
+    mobilePathInput.disabled = false;
+    mobilePathStatus.textContent = "";
     cancelAnimationFrame(frame);
     frame = null;
     drive = null;
@@ -1491,16 +1499,14 @@ new ResizeObserver(drawMobileGrid).observe(mobileCanvas);
 async function handleMobileSubmit(event) {
     event.preventDefault();
 
-    if (mobileBusy) {
-        return;
-    }
+    if (mobileBusy || activeMobilePath !== null) return;
 
     const command = readMobileCommand();
+    if (command) await sendMobileCommand(command);
+}
 
-    if (!command) {
-        return;
-    }
-
+// Both the single-move form and the path runner save through this function.
+async function sendMobileCommand(command) {
     const account = currentAccount;
 
     if (!account) {
@@ -1565,6 +1571,7 @@ async function handleMobileSubmit(event) {
         showMobileMessage("Movement accepted.", true);
         animateMobileMovement(result);
         void loadMobileHistory();
+        return true;
     } catch (error) {
         if (currentAccount === account) {
             showMobileMessage("Unable to connect to the server. Please try again.");
@@ -1608,7 +1615,7 @@ document.getElementById("arm-replay").addEventListener("click", () => {
 document.getElementById("mobile-replay").addEventListener("click", () => {
     if (!currentAccount) return;
 
-    if (mobileBusy) {
+    if (mobileBusy || activeMobilePath !== null) {
         showMobileMessage("Finish or reset the current movement before replaying.");
         return;
     }
@@ -1638,7 +1645,7 @@ async function clearRobotHistory(robot) {
     if (button.disabled) return;
 
     // Let an active movement finish saving its time before clearing it.
-    if (isArm ? activeArmSequence !== null || armRequestInProgress || armMotion !== null : mobileBusy) {
+        if (isArm ? activeArmSequence !== null || armRequestInProgress || armMotion !== null : activeMobilePath !== null || mobileBusy) {
         status.textContent = "Finish or reset the current movement before clearing history.";
         return;
     }
@@ -1759,6 +1766,71 @@ armSequenceRun.addEventListener("click", async () => {
             activeArmSequence = null;
             armSequenceRun.disabled = false;
             armSequenceInput.disabled = false;
+        }
+    }
+});
+
+mobilePathRun.addEventListener("click", async () => {
+    if (!currentAccount || activeMobilePath !== null) return;
+
+    if (mobileBusy) {
+        mobilePathStatus.textContent = "Finish or reset the current movement first.";
+        return;
+    }
+
+    let waypoints;
+    try {
+        // Check the whole path before sending the first waypoint.
+        waypoints = parseSequence("mobile", mobilePathInput.value);
+    } catch (error) {
+        mobilePathStatus.textContent = error.message;
+        return;
+    }
+
+    const run = {};
+    const account = currentAccount;
+    const isCurrent = () => activeMobilePath === run && currentAccount === account;
+
+    activeMobilePath = run;
+    mobilePathRun.disabled = true;
+    mobilePathInput.disabled = true;
+    setMobileBusy(false);
+
+    try {
+        for (const [index, waypoint] of waypoints.entries()) {
+            if (!isCurrent()) return;
+
+            mobilePathStatus.textContent =
+                `Driving to waypoint ${index + 1} of ${waypoints.length}.`;
+
+            const accepted = await sendMobileCommand(waypoint);
+            if (!isCurrent()) return;
+
+            if (!accepted) {
+                mobilePathStatus.textContent =
+                    `Path stopped at waypoint ${index + 1}.`;
+                return;
+            }
+
+            // A paused car still has a destination, so the path waits too.
+            while (isCurrent() && drive !== null) {
+                await waitMs(25);
+            }
+
+            if (!isCurrent()) return;
+
+            if (index < waypoints.length - 1) {
+                await waitMs(500);
+            }
+        }
+
+        mobilePathStatus.textContent = `Path complete: ${waypoints.length} waypoints.`;
+    } finally {
+        if (activeMobilePath === run) {
+            activeMobilePath = null;
+            mobilePathRun.disabled = false;
+            mobilePathInput.disabled = false;
+            setMobileBusy(false);
         }
     }
 });
